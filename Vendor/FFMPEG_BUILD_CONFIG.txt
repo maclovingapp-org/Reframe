@@ -1,0 +1,37 @@
+
+  configuration:
+    --prefix=Reframe/Vendor/ffmpeg
+    --arch=arm64
+    --target-os=darwin
+    --cc=clang
+    --extra-cflags='-arch arm64 -mmacosx-version-min=26.0 -O2 -IReframe/Vendor/deps/include'
+    --extra-ldflags='-arch arm64 -mmacosx-version-min=26.0 -LReframe/Vendor/deps/lib'
+    --pkg-config-flags=--static
+    --install-name-dir='@rpath'
+    --enable-shared
+    --disable-static
+    --disable-gpl
+    --disable-nonfree
+    --disable-version3
+    --disable-doc
+    --disable-debug
+    --disable-avdevice
+    --disable-network
+    --disable-sdl2
+    --disable-xlib
+    --disable-libxcb
+    --disable-lzma
+    --disable-securetransport
+    --enable-videotoolbox
+    --enable-audiotoolbox
+    --enable-libdav1d
+    --enable-libvpx
+    --enable-libsvtav1
+    --enable-libtheora
+
+Exiting with exit code 0
+ffmpeg is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+

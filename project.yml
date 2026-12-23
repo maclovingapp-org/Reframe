@@ -1,0 +1,156 @@
+name: Reframe
+options:
+  bundleIdPrefix: com.macloving
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+packages:
+  # The shared Macloving kit (private repository): Sparkle updates, the About window and the
+  # onboarding template.
+  MaclovingKit:
+    url: https://github.com/maclovingapp-org/macloving-kit
+    from: 1.0.0
+configFiles:
+  Debug: Config/Version.xcconfig
+  Release: Config/Version.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "Apple Development"
+    ENABLE_HARDENED_RUNTIME: YES
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+    GCC_TREAT_WARNINGS_AS_ERRORS: NO
+    CLANG_ENABLE_MODULES: YES
+    FFMPEG_ROOT: $(SRCROOT)/Vendor/ffmpeg
+  configs:
+    Release:
+      SWIFT_COMPILATION_MODE: wholemodule
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+
+targets:
+  ReframeCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Core/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.macloving.reframe.core
+        PRODUCT_NAME: ReframeCore
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Macloving, a Space Cherries LLC product. All rights reserved."
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Core/CFFmpeg
+        HEADER_SEARCH_PATHS: $(FFMPEG_ROOT)/include
+        LIBRARY_SEARCH_PATHS: $(FFMPEG_ROOT)/lib
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks @loader_path/../../.. $(FFMPEG_ROOT)/lib"
+        SKIP_INSTALL: YES
+        DEFINES_MODULE: YES
+        MTL_FAST_MATH: NO
+        MTL_ENABLE_DEBUG_INFO: NO
+      configs:
+        Release:
+          # Shipping builds resolve FFmpeg only from the app bundle.
+          LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks @loader_path/../../.."
+
+  Reframe:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources
+    dependencies:
+      - target: ReframeCore
+        embed: true
+        codeSign: true
+      - package: MaclovingKit
+        product: MaclovingKit
+      - package: MaclovingKit
+        product: MaclovingOnboarding
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.macloving.reframe
+        PRODUCT_NAME: Reframe
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Reframe.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Core/CFFmpeg
+        HEADER_SEARCH_PATHS: $(FFMPEG_ROOT)/include
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
+        ENABLE_APP_SANDBOX: YES
+        COMBINE_HIDPI_IMAGES: YES
+        # Sparkle's public key for Reframe's updates. The private key stays in the keychain of the Mac
+        # that releases. Shipped copies depend on it: never change it. No SUFeedURL: MaclovingKit sets it.
+        REFRAME_SPARKLE_PUBLIC_KEY: "Lq2O+WdabBeRrBNnvNX6BCReoQ4jUxve082qjxaHVz4="
+      configs:
+        Release:
+          # No debugger-attach (get-task-allow) entitlement in shipping builds.
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+    postBuildScripts:
+      - name: Embed FFmpeg Libraries
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          DEST="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
+          mkdir -p "$DEST"
+          for lib in avformat avcodec avutil swresample swscale; do
+            src=$(ls "${FFMPEG_ROOT}/lib/lib${lib}".[0-9]*.dylib | awk 'length < min || min == 0 { min = length; best = $0 } END { print best }')
+            name=$(basename "$src")
+            cp -fL "$src" "$DEST/$name"
+            chmod u+w "$DEST/$name"
+            if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+              # Release builds are notarized, which needs a secure timestamp on every binary.
+              if [ "${CONFIGURATION}" = "Release" ]; then stamp=--timestamp; else stamp=--timestamp=none; fi
+              codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY}" --options runtime "$stamp" "$DEST/$name"
+            fi
+          done
+
+  ReframeCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/ReframeCoreTests
+    dependencies:
+      - target: ReframeCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.macloving.reframe.coretests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Core/CFFmpeg
+        HEADER_SEARCH_PATHS: $(FFMPEG_ROOT)/include
+        LIBRARY_SEARCH_PATHS: $(FFMPEG_ROOT)/lib
+        LD_RUNPATH_SEARCH_PATHS: "@loader_path/../Frameworks @executable_path/../Frameworks $(FFMPEG_ROOT)/lib"
+        CODE_SIGN_IDENTITY: "Apple Development"
+
+schemes:
+  Reframe:
+    build:
+      targets:
+        Reframe: all
+        ReframeCore: all
+        ReframeCoreTests: [test]
+      # Sparkle (and any Swift back-deployment library) ships Universal; Macloving apps are arm64 only.
+      # Runs after Xcode has copied the Swift libraries and signed the app (also for archives).
+      postActions:
+        - name: Thin embedded frameworks to arm64
+          script: '"$SRCROOT/scripts/thin-frameworks.sh"'
+          settingsTarget: Reframe
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - ReframeCoreTests
+    archive:
+      config: Release
