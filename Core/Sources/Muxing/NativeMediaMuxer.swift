@@ -10,6 +10,9 @@ final class NativeMediaMuxer {
     private var pending: [ObjectIdentifier: [CMSampleBuffer]] = [:]
     private var started = false
     private var videoFinished = false
+    /// Audio inputs that get no more samples, and those already closed.
+    private var ended: Set<ObjectIdentifier> = []
+    private var closed: Set<ObjectIdentifier> = []
     private let sessionStart: CMTime
     private let pixelAspect: Double
 
@@ -54,7 +57,7 @@ final class NativeMediaMuxer {
             var settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatAppleLossless,
                 AVNumberOfChannelsKey: channels,
-                AVSampleRateKey: min(sampleRate, 192_000),
+                AVSampleRateKey: min(max(sampleRate, 8000), 192_000), // outside this AVFoundation raises an exception
                 AVEncoderBitDepthHintKey: 24,
             ]
             if channels == 6 {
@@ -65,7 +68,8 @@ final class NativeMediaMuxer {
             input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
         }
         input.expectsMediaDataInRealTime = false
-        if let language { input.languageCode = language }
+        // Three-letter codes only; files can hold anything, and AVFoundation doesn't take "English".
+        if let language, language.utf8.count == 3, language.utf8.allSatisfy({ (97...122).contains($0) }) { input.languageCode = language }
         guard writer.canAdd(input) else {
             throw MediaEngineError.muxerFailed("This audio format can’t be written to the selected container.")
         }
@@ -97,6 +101,18 @@ final class NativeMediaMuxer {
     func writeAudio(track: Int, _ buffer: CMSampleBuffer) throws {
         guard track < audioInputs.count else { return }
         try enqueue(buffer, to: audioInputs[track])
+    }
+
+    /// The track has no more sound. Closing its input as soon as its samples are written matters: AVAssetWriter otherwise
+    /// waits for it and refuses video, so a clip whose sound ends early could never be exported.
+    func finishAudio(track: Int) throws {
+        guard track < audioInputs.count else { return }
+        ended.insert(ObjectIdentifier(audioInputs[track]))
+        if started { try pump(waitingFor: nil) }
+    }
+
+    private func close(_ input: AVAssetWriterInput) {
+        if closed.insert(ObjectIdentifier(input)).inserted { input.markAsFinished() }
     }
 
     private func startIfNeeded() throws {
@@ -131,6 +147,10 @@ final class NativeMediaMuxer {
                     }
                     progressed = true
                 }
+                if ended.contains(key), !closed.contains(key), pending[key]?.isEmpty ?? true {
+                    close(candidate)
+                    progressed = true
+                }
             }
             if writer.status == .failed {
                 throw MediaEngineError.muxerFailed(writer.error?.localizedDescription ?? "Writer failed")
@@ -157,7 +177,7 @@ final class NativeMediaMuxer {
         try finishVideo()
         for input in audioInputs {
             try drain(input)
-            input.markAsFinished()
+            close(input)
         }
         let done = DispatchSemaphore(value: 0)
         writer.finishWriting { done.signal() }

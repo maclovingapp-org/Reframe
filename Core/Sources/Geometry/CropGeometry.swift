@@ -66,7 +66,7 @@ public enum AspectRatioPreset: Hashable, Sendable, Codable, Identifiable {
         let numbers = parts.compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }
         guard numbers.count == parts.count else { return nil }
         switch numbers.count {
-        case 1 where numbers[0] > 0 && numbers[0].isFinite:
+        case 1 where numbers[0] > 0.05 && numbers[0] < 20:
             return .custom(numbers[0], 1)
         case 2 where numbers.allSatisfy({ $0 > 0 && $0.isFinite }):
             let ratio = numbers[0] / numbers[1]

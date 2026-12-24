@@ -16,6 +16,8 @@ final class PlaybackController {
     var isLooping = false
     var frameRate: Double = 30
     private var timer: Timer?
+    /// Ticks in a row in which nothing moved.
+    private var quietTicks = 0
     private var loadTask: Task<Void, Never>?
 
     var currentSeconds: Double { currentTime.isNumeric ? currentTime.seconds : 0 }
@@ -67,11 +69,14 @@ final class PlaybackController {
         duration = .zero
     }
 
-    private func startTimer() {
+    /// Thirty times a second while something can move. After a second of standing still, twice a second is plenty.
+    private func startTimer(quiet: Bool = false) {
         timer?.invalidate()
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        quietTicks = 0
+        let timer = Timer(timeInterval: quiet ? 0.5 : 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        timer.tolerance = quiet ? 0.2 : 0
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
@@ -90,12 +95,29 @@ final class PlaybackController {
         if playing != isPlaying { isPlaying = playing }
         guard !isScrubbing else { return }
         let now = engine.currentTime
-        if abs(CMTimeSubtract(now, currentTime).seconds) > 0.0005 { currentTime = now }
+        let moved = abs(CMTimeSubtract(now, currentTime).seconds) > 0.0005
+        if moved { currentTime = now }
+        if playing || moved {
+            if quietTicks > 30 { startTimer() }
+            quietTicks = 0
+        } else {
+            quietTicks += 1
+            if quietTicks == 30 {
+                startTimer(quiet: true)
+                quietTicks = 31
+            }
+        }
+    }
+
+    /// Something is about to move: back to full speed.
+    private func wakeTimer() {
+        if quietTicks > 30 { startTimer() } else { quietTicks = 0 }
     }
 
     func togglePlayPause() {
         guard let engine else { return }
         if engine.isPlaying { engine.pause() } else { engine.play() }
+        wakeTimer()
         isPlaying = engine.isPlaying
     }
 
@@ -108,6 +130,7 @@ final class PlaybackController {
         guard let engine else { return }
         let time = CMTime(seconds: max(0, min(seconds, durationSeconds)), preferredTimescale: 600_000)
         currentTime = time
+        wakeTimer()
         engine.seek(to: time, accurate: accurate)
     }
 
@@ -129,6 +152,7 @@ final class PlaybackController {
     func step(by frames: Int) {
         guard let engine else { return }
         engine.step(by: frames)
+        wakeTimer()
         isPlaying = false
     }
 }

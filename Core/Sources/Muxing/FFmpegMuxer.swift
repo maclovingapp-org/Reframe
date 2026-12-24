@@ -230,8 +230,8 @@ final class FFmpegMuxer {
         guard let p = source.clone() else { throw MediaEngineError.resourceAllocation("packet") }
         p.pointer.pointee.stream_index = stream
         let shift = ffTimestamp(offset, timeBase)
-        if p.pointer.pointee.pts != AV_NOPTS { p.pointer.pointee.pts -= shift }
-        if p.pointer.pointee.dts != AV_NOPTS { p.pointer.pointee.dts -= shift }
+        if p.pointer.pointee.pts != AV_NOPTS { p.pointer.pointee.pts &-= shift }
+        if p.pointer.pointee.dts != AV_NOPTS { p.pointer.pointee.dts &-= shift }
         p.pointer.pointee.pos = -1
         // write() rescales from this time base to the stream's (final) time base.
         p.pointer.pointee.time_base = timeBase
@@ -255,7 +255,7 @@ final class FFmpegMuxer {
         // Matroska) can collapse neighbouring B-frame timestamps.
         if p.pointer.pointee.dts != AV_NOPTS {
             if let last = lastDTS[stream], p.pointer.pointee.dts <= last {
-                p.pointer.pointee.dts = last + 1
+                p.pointer.pointee.dts = last &+ 1
             }
             if p.pointer.pointee.pts != AV_NOPTS, p.pointer.pointee.pts < p.pointer.pointee.dts {
                 p.pointer.pointee.pts = p.pointer.pointee.dts

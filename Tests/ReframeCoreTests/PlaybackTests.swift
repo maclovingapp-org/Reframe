@@ -8,7 +8,9 @@ import XCTest
 final class PlaybackTests: XCTestCase {
     private func engine(for url: URL) async throws -> PlaybackEngine {
         let media = try await MediaProbe.probe(url: url)
-        return try await PlaybackEngineFactory.make(media: media, videoStreamIndex: try XCTUnwrap(media.primaryVideoStream).index)
+        let engine = try await PlaybackEngineFactory.make(media: media, videoStreamIndex: try XCTUnwrap(media.primaryVideoStream).index)
+        engine.volume = 0 // the test tone must not come out of the speakers
+        return engine
     }
 
     private func wait(_ seconds: Double) async throws {

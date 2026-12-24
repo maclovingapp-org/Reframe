@@ -5,9 +5,11 @@ import CoreMedia
 /// One non-video track being carried into the output. The export loop interleaves these
 /// with video by always writing whichever unit has the earliest timestamp.
 protocol TrackExporter: AnyObject {
-    /// Timestamp (output timeline) of the next unit, or `nil` when the track is finished.
+    /// Timestamp (output timeline) of the next unit. `nil` when the track is finished, or for subtitles when the next
+    /// one isn't within reach yet.
     func peekTime() throws -> CMTime?
     func writeNext() throws
+    /// Called once the track has nothing more to write (and again at the end of the export).
     func finish() throws
 }
 
@@ -17,24 +19,32 @@ protocol TrackExporter: AnyObject {
 /// writer encodes to AAC/ALAC — and appends them to the native muxer.
 final class NativeAudioTrackExporter: TrackExporter {
     private let output: AVAssetReaderTrackOutput
+    private let reader: AVAssetReader?
     private let muxer: NativeMediaMuxer
     private let track: Int
     private let offset: CMTime
     private var lookahead: CMSampleBuffer?
     private var done = false
 
-    init(output: AVAssetReaderTrackOutput, muxer: NativeMediaMuxer, track: Int, offset: CMTime) {
+    init(output: AVAssetReaderTrackOutput, reader: AVAssetReader?, muxer: NativeMediaMuxer, track: Int, offset: CMTime) {
         self.output = output
+        self.reader = reader
         self.muxer = muxer
         self.track = track
         self.offset = offset
     }
 
     func peekTime() throws -> CMTime? {
-        if lookahead == nil && !done {
+        while lookahead == nil && !done {
             if let next = output.copyNextSampleBuffer() {
+                // The reader ends some tracks with an empty marker that has no time; it would never become due.
+                if CMSampleBufferGetNumSamples(next) == 0 || !CMSampleBufferGetPresentationTimeStamp(next).isNumeric { continue }
                 lookahead = try retime(next)
             } else {
+                // A read error must not pass for the end of the track.
+                if let reader, reader.status == .failed {
+                    throw MediaEngineError.audioFailed(reader.error?.localizedDescription ?? "Reading audio")
+                }
                 done = true
             }
         }
@@ -47,7 +57,7 @@ final class NativeAudioTrackExporter: TrackExporter {
         try muxer.writeAudio(track: track, sample)
     }
 
-    func finish() throws {}
+    func finish() throws { try muxer.finishAudio(track: track) }
 
     private func retime(_ sample: CMSampleBuffer) throws -> CMSampleBuffer {
         guard offset != .zero else { return sample }
@@ -79,17 +89,60 @@ final class FFmpegStreamCopyExporter: TrackExporter {
     private let timeBase: AVRational
     private let offset: CMTime
 
-    init(hub: FFmpegPacketHub, streamIndex: Int, muxer: FFmpegMuxer, outputStream: Int32, offset: CMTime) {
+    /// MP4 stores uncompressed sound without times, one sample after another, so a gap has to be filled with silence
+    /// or everything after it plays early. nil when the container keeps the times itself.
+    private struct Uncompressed {
+        var rate: Int32
+        var bytesPerFrame: Int
+        /// Where the next sample belongs, in samples.
+        var next: Int64?
+    }
+    private var uncompressed: Uncompressed?
+    /// Subtitles: the next one can be an hour away, so it's only looked for as far as the hub's limit.
+    private let isSparse: Bool
+
+    init(hub: FFmpegPacketHub, streamIndex: Int, muxer: FFmpegMuxer, outputStream: Int32, offset: CMTime, containerKeepsTimes: Bool = true) {
         self.hub = hub
         self.streamIndex = streamIndex
         self.muxer = muxer
         self.outputStream = outputStream
         timeBase = hub.demuxer.timeBase(streamIndex)
         self.offset = offset
+        isSparse = hub.demuxer.codecParameters(streamIndex)?.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE
+        if !containerKeepsTimes, let par = hub.demuxer.codecParameters(streamIndex)?.pointee, par.sample_rate > 0,
+           let name = ffString(avcodec_get_name(par.codec_id)), name.hasPrefix("pcm_s") || name.hasPrefix("pcm_f") { // zero is silence
+            let bytes = Int(av_get_bits_per_sample(par.codec_id)) / 8 * Int(par.ch_layout.nb_channels)
+            if bytes > 0 { uncompressed = Uncompressed(rate: par.sample_rate, bytesPerFrame: bytes) }
+        }
+    }
+
+    private func fillGap(before packet: FFPacket) throws {
+        guard var u = uncompressed, packet.orderingTimestamp != AV_NOPTS else { return }
+        let samples = AVRational(num: 1, den: u.rate)
+        let start = av_rescale_q(packet.orderingTimestamp, timeBase, samples)
+        guard start.magnitude < 1 << 52 else { return }
+        var position = u.next ?? start
+        // A day of silence is already absurd: past that the timestamp is damaged.
+        if start - position > Int64(u.rate) / 10, start - position < Int64(u.rate) * 86_400 {
+            while position < start {
+                let count = min(start - position, Int64(u.rate))
+                let silence = FFPacket()
+                try ffCheck(av_new_packet(silence.pointer, Int32(Int(count) * u.bytesPerFrame)), "Allocating packet")
+                memset(silence.pointer.pointee.data, 0, Int(count) * u.bytesPerFrame)
+                silence.pointer.pointee.pts = position
+                silence.pointer.pointee.dts = position
+                silence.pointer.pointee.duration = count
+                silence.pointer.pointee.flags |= AV_PKT_FLAG_KEY
+                try muxer.writePacket(silence, stream: outputStream, timeBase: samples, offset: offset)
+                position += count
+            }
+        }
+        u.next = position + Int64(packet.size / u.bytesPerFrame)
+        uncompressed = u
     }
 
     func peekTime() throws -> CMTime? {
-        while let packet = try hub.peek(for: streamIndex) {
+        while try !isSparse || hub.prefetch(streamIndex), let packet = try hub.peek(for: streamIndex) {
             let ts = packet.orderingTimestamp
             if ts == AV_NOPTS {
                 // Packets without timing can't be placed; drop them.
@@ -103,6 +156,7 @@ final class FFmpegStreamCopyExporter: TrackExporter {
 
     func writeNext() throws {
         guard let packet = try hub.next(for: streamIndex) else { return }
+        try fillGap(before: packet)
         try muxer.writePacket(packet, stream: outputStream, timeBase: timeBase, offset: offset)
     }
 
@@ -149,7 +203,7 @@ final class FFmpegToNativeAudioExporter: TrackExporter {
         try muxer.writeAudio(track: track, try decoder.sampleBuffer(for: chunk, offset: offset))
     }
 
-    func finish() throws {}
+    func finish() throws { try muxer.finishAudio(track: track) }
 }
 
 /// Passes AAC packets from an FFmpeg-demuxed stream (e.g. MKV) straight into an MP4/MOV
@@ -225,7 +279,7 @@ final class FFmpegAACPassthroughExporter: TrackExporter {
         try muxer.writeAudio(track: track, sample)
     }
 
-    func finish() throws {}
+    func finish() throws { try muxer.finishAudio(track: track) }
 
     /// Builds an ISO/IEC 14496-1 ES_Descriptor wrapping an AudioSpecificConfig.
     static func elementaryStreamDescriptor(asc: Data, bitRate: UInt32) -> Data {
@@ -262,12 +316,12 @@ final class FFmpegAudioTranscodeExporter: TrackExporter {
     private var outputStream: Int32 = -1
     private let offset: CMTime
     private var fifo: [[Float]] = []      // per-channel pending samples
-    private var fifoStart: Int64 = 0
     private var packets: [FFPacket] = []
     private var drained = false
     private let frame = FFFrame()
     private let packet = FFPacket()
-    private var nextPTS: Int64 = 0
+    /// Output position of the first sample in `fifo`; nil until the first chunk.
+    private var nextPTS: Int64?
 
     init(hub: FFmpegPacketHub, streamIndex: Int, muxer: FFmpegMuxer, language: String?, offset: CMTime) throws {
         guard let par = hub.demuxer.codecParameters(streamIndex) else { throw MediaEngineError.audioFailed("Missing stream") }
@@ -318,9 +372,9 @@ final class FFmpegAudioTranscodeExporter: TrackExporter {
     private func produce() throws {
         guard let encoder else { return }
         if let source = try hub.next(for: streamIndex) {
-            for chunk in try decoder.decode(source) { append(chunk) }
+            for chunk in try decoder.decode(source) { try append(chunk) }
         } else {
-            for chunk in try decoder.decode(nil) { append(chunk) }
+            for chunk in try decoder.decode(nil) { try append(chunk) }
             try encodeAvailable(flush: true)
             _ = avcodec_send_frame(encoder, nil)
             try receive()
@@ -330,12 +384,22 @@ final class FFmpegAudioTranscodeExporter: TrackExporter {
         try encodeAvailable(flush: false)
     }
 
-    private func append(_ chunk: AudioChunk) {
-        if fifo[0].isEmpty {
-            // Shift onto the output timeline (offset removed) in encoder sample units.
-            let rate = Int64(decoder.outputRate)
-            fifoStart = CMTimeConvertScale(CMTimeSubtract(chunk.pts, offset), timescale: Int32(rate), method: .roundHalfAwayFromZero).value
-            if nextPTS == 0 { nextPTS = fifoStart }
+    private func append(_ chunk: AudioChunk) throws {
+        // The chunk's place on the output timeline (offset removed), in encoder sample units.
+        let start = CMTimeConvertScale(CMTimeSubtract(chunk.pts, offset), timescale: Int32(decoder.outputRate), method: .roundHalfAwayFromZero).value
+        if let next = nextPTS {
+            // The decoder moves its clock only for real gaps (over 0.1 s). Finish the frame before the gap with silence
+            // and carry on at the right time; without this the sound after a gap runs early for the rest of the file.
+            if start - (next + Int64(fifo[0].count)) > Int64(decoder.outputRate / 10) {
+                let partial = fifo[0].count % frameSize
+                if partial > 0 {
+                    for c in fifo.indices { fifo[c].append(contentsOf: repeatElement(0, count: frameSize - partial)) }
+                }
+                try encodeAvailable(flush: false)
+                nextPTS = max(start, nextPTS ?? start)
+            }
+        } else {
+            nextPTS = start
         }
         for (c, plane) in chunk.planes.enumerated() where c < fifo.count {
             plane.withUnsafeBytes { raw in fifo[c].append(contentsOf: raw.bindMemory(to: Float.self)) }
@@ -360,8 +424,9 @@ final class FFmpegAudioTranscodeExporter: TrackExporter {
                 }
                 fifo[c].removeFirst(count)
             }
-            frame.pointer.pointee.pts = nextPTS
-            nextPTS += Int64(count)
+            let pts = nextPTS ?? 0
+            frame.pointer.pointee.pts = pts
+            nextPTS = pts + Int64(count)
             try ffCheck(avcodec_send_frame(encoder, frame.pointer), "Encoding audio")
             try receive()
         }

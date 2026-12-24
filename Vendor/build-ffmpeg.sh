@@ -2,13 +2,14 @@
 # Builds an LGPL-only FFmpeg (shared libraries) for Reframe, plus the BSD-licensed
 # codec libraries it links statically (dav1d, libvpx, SVT-AV1, libogg, libtheora). Everything targets arm64 / macOS 26.0 so the
 # bundled dylibs load on every supported Mac, not just the build machine.
+# configure can't handle spaces: run it from a path without any (such as a copy of Vendor/), then copy ffmpeg/ back.
 #
 # Output: Vendor/ffmpeg/{include,lib,bin}
 #   lib/  -> libavformat, libavcodec, libavutil, libswresample, libswscale (bundled in the app)
 #   bin/  -> ffmpeg / ffprobe (development + test-media generation only, never bundled)
 set -euo pipefail
 
-FFMPEG_VERSION=8.1.3
+FFMPEG_VERSION=8.1.4
 DAV1D_VERSION=1.5.4
 VPX_VERSION=1.17.0
 SVTAV1_VERSION=4.2.0
@@ -20,7 +21,7 @@ ROOT="${0:A:h}"
 SRC="$ROOT/src"
 DEPS="$ROOT/deps"          # static third-party libraries
 OUT="$ROOT/ffmpeg"         # final FFmpeg install
-JOBS=$(sysctl -n hw.ncpu)
+JOBS=${JOBS:-$(sysctl -n hw.ncpu)}
 # Autotools-style configure scripts break on TMPDIR paths containing spaces.
 export TMPDIR="$ROOT/.tmp"; mkdir -p "$TMPDIR"
 
@@ -94,8 +95,9 @@ if [[ ! -f "$DEPS/lib/libtheoraenc.a" ]]; then
 fi
 
 # --- FFmpeg (LGPL-2.1-or-later; GPL and nonfree components disabled) ----------
-fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" ffmpeg
-pushd "$SRC/ffmpeg"
+# One folder per version, or a version bump would rebuild the old source.
+fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "ffmpeg-$FFMPEG_VERSION"
+pushd "$SRC/ffmpeg-$FFMPEG_VERSION"
 [[ -f ffbuild/config.mak ]] && make distclean >/dev/null 2>&1 || true
 ./configure \
   --prefix="$OUT" \

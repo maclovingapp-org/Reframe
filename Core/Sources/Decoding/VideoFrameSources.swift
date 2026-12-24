@@ -12,9 +12,13 @@ protocol VideoFrameSource: AnyObject {
 /// so a file is read once even when several of its streams are processed.
 final class FFmpegPacketHub {
     let demuxer: FFmpegDemuxer
-    private var queues: [Int: [FFPacket]] = [:]
+    private var queues: [Int: [FFPacket?]] = [:]
     private var heads: [Int: Int] = [:]
     private(set) var reachedEnd = false
+    private(set) var queuedBytes = 0
+    /// How much of the other streams `prefetch` may hold while it looks for a packet. A subtitle can be an hour away;
+    /// without a limit the whole video would be read into memory to find it. nil = no limit (the video is finished).
+    var readAheadLimit: Int? = 64 << 20
 
     init(demuxer: FFmpegDemuxer, streams: Set<Int>) {
         self.demuxer = demuxer
@@ -34,10 +38,32 @@ final class FFmpegPacketHub {
                 break
             }
             if packet.streamIndex == stream { return packet }
-            if queues[packet.streamIndex] != nil { queues[packet.streamIndex]!.append(packet) }
+            enqueue(packet)
         }
         return nil
     }
+
+    private func enqueue(_ packet: FFPacket) {
+        guard queues[packet.streamIndex] != nil else { return }
+        queues[packet.streamIndex]!.append(packet)
+        queuedBytes += packet.size
+    }
+
+    /// Whether `next` and `peek` can answer for `stream` now. False means its next packet is further away than
+    /// `readAheadLimit` allows: ask again after more of the other streams has been used.
+    func prefetch(_ stream: Int) throws -> Bool {
+        while !hasQueued(stream), !reachedEnd {
+            if let readAheadLimit, queuedBytes >= readAheadLimit { return false }
+            guard let packet = try demuxer.readPacket() else {
+                reachedEnd = true
+                break
+            }
+            enqueue(packet)
+        }
+        return true
+    }
+
+    private func hasQueued(_ stream: Int) -> Bool { (heads[stream] ?? 0) < (queues[stream]?.count ?? 0) }
 
     /// Peeks at the next packet for `stream` without consuming it.
     func peek(for stream: Int) throws -> FFPacket? {
@@ -51,17 +77,18 @@ final class FFmpegPacketHub {
         } else {
             queues[stream]!.insert(packet, at: 0)
         }
+        queuedBytes += packet.size
         return packet
     }
 
     private func dequeue(_ stream: Int) -> FFPacket? {
-        guard var q = queues[stream], var h = heads[stream], h < q.count else { return nil }
-        let packet = q[h]
+        guard var h = heads[stream], h < queues[stream]?.count ?? 0, let packet = queues[stream]![h] else { return nil }
+        queues[stream]![h] = nil // let go of the data now, not when the queue is compacted
+        queuedBytes -= packet.size
         h += 1
-        if h > 64 && h * 2 > q.count {
-            q.removeFirst(h)
+        if h > 64 && h * 2 > queues[stream]!.count {
+            queues[stream]!.removeFirst(h)
             h = 0
-            queues[stream] = q
         }
         heads[stream] = h
         return packet
@@ -73,6 +100,7 @@ final class FFmpegPacketHub {
             queues[key] = []
             heads[key] = 0
         }
+        queuedBytes = 0
         reachedEnd = false
     }
 }

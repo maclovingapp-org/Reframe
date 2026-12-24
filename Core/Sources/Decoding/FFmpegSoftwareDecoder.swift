@@ -25,7 +25,8 @@ final class FFmpegSoftwareDecoder: VideoDecoding {
         self.timeBase = timeBase
         converter = FrameConverter(target: outputFormat, color: color)
         let fps = frameRate > 0 ? frameRate : 30
-        frameDuration = max(1, Int64((1 / fps) / timeBase.double))
+        let ticks = timeBase.double > 0 ? (1 / fps) / timeBase.double : 1
+        frameDuration = max(1, Int64(min(ticks, 1e15)))
 
         var codec: UnsafePointer<AVCodec>?
         if par.pointee.codec_id == AV_CODEC_ID_AV1 {
@@ -119,10 +120,10 @@ final class FFmpegSoftwareDecoder: VideoDecoding {
             defer { frame.unref() }
             var pts = frame.pointer.pointee.best_effort_timestamp
             if pts == AV_NOPTS { pts = frame.pointer.pointee.pts }
-            if pts == AV_NOPTS { pts = lastPTS == AV_NOPTS ? 0 : lastPTS + frameDuration }
+            if pts == AV_NOPTS { pts = lastPTS == AV_NOPTS ? 0 : lastPTS &+ frameDuration }
             if lastPTS != AV_NOPTS && pts <= lastPTS {
                 // Guard against duplicate/backwards timestamps from broken files.
-                pts = lastPTS + 1
+                pts = lastPTS &+ 1
             }
             // Repeats that fall before this picture show the previous one.
             emitRepeats(before: pts, into: &frames, onlyIfDecodedPast: true)

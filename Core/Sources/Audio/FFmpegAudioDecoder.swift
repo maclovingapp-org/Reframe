@@ -112,7 +112,8 @@ final class FFmpegAudioDecoder {
         if ts == AV_NOPTS { ts = f.pointee.pts }
         if ts != AV_NOPTS {
             let sample = av_rescale_q(ts, timeBase, AVRational(num: 1, den: Int32(outputRate)))
-            if nextSample == nil || abs(sample - nextSample!) > Int64(outputRate / 10) {
+            // Damaged files can hold any 64-bit number here; a time past a few thousand years isn't one.
+            if sample.magnitude < 1 << 52, nextSample == nil || abs(sample - nextSample!) > Int64(outputRate / 10) {
                 nextSample = sample
             }
         }

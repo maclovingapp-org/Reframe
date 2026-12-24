@@ -11,7 +11,7 @@ final class FallbackPlaybackEngine: PlaybackEngine {
     private let displayLayer = AVSampleBufferDisplayLayer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
     private let audioRenderer: AVSampleBufferAudioRenderer?
-    private let worker: PlaybackWorker
+    let worker: PlaybackWorker
     private var rate: Float = 0
     let duration: CMTime
     let appliesOrientation = false
@@ -192,11 +192,20 @@ final class PlaybackWorker: @unchecked Sendable {
     func start() {
         queue.async { [self] in
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now(), repeating: .milliseconds(8), leeway: .milliseconds(2))
             timer.setEventHandler { [weak self] in self?.feed() }
-            timer.resume()
             self.timer = timer
+            setIdle(false)
+            timer.resume()
         }
+    }
+
+    /// Whether the worker only looks in now and then: paused, with everything it needs already decoded.
+    private(set) var isIdle = false
+
+    private func setIdle(_ idle: Bool) {
+        isIdle = idle
+        // Half a second is decoded ahead, so play can start long before the slow tick matters.
+        timer?.schedule(deadline: .now(), repeating: .milliseconds(idle ? 100 : 8), leeway: .milliseconds(idle ? 50 : 2))
     }
 
     func stop() {
@@ -210,6 +219,7 @@ final class PlaybackWorker: @unchecked Sendable {
 
     private func feed() {
         let now = synchronizer.currentTime()
+        let before = lock.withLock { lastFrameEnd }
         do {
             try feedVideo(now: now)
             try feedAudio(now: now)
@@ -217,6 +227,9 @@ final class PlaybackWorker: @unchecked Sendable {
             videoEnded = true
             audioEnded = true
         }
+        let settled = lock.withLock { lastFrameEnd == before && (before.isValid || endedStorage) }
+        let idle = settled && synchronizer.rate == 0 && discardVideoBefore == nil && !syncClockToFirstFrame
+        if idle != isIdle { setIdle(idle) }
     }
 
     private func feedVideo(now: CMTime) throws {
@@ -288,6 +301,8 @@ final class PlaybackWorker: @unchecked Sendable {
         while !audioEnded, budget > 0, audioRenderer.isReadyForMoreMediaData {
             budget -= 1
             if let lead = lastAudioEnd, CMTimeSubtract(lead, now).seconds > audioLead { return }
+            // A soundtrack that ends early must not pull the rest of the video into memory.
+            guard try hub.prefetch(audioIndex) else { return }
             guard let packet = try hub.next(for: audioIndex) else {
                 audioEnded = true
                 return
@@ -312,6 +327,7 @@ final class PlaybackWorker: @unchecked Sendable {
         queue.async { [self] in
             videoRenderer.flush()
             audioRenderer?.flush()
+            if timer != nil { setIdle(false) }
             do {
                 try videoSource.seek(to: target)
             } catch {

@@ -231,4 +231,10 @@ final class AspectCanonicalTests: XCTestCase {
         XCTAssertEqual(AspectRatioPreset.custom(18, 32).canonical, .ratio(9, 16))
         XCTAssertEqual(AspectRatioPreset.custom(7, 5).canonical, .custom(7, 5))
     }
+
+    /// A lone number follows the same limits as "w:h"; an extreme one used to crash the crop maths.
+    func testExtremeRatiosAreRefused() {
+        for text in ["1e305", "1e-305", "0.01", "50"] { XCTAssertNil(AspectRatioPreset.parse(text), text) }
+        XCTAssertEqual(AspectRatioPreset.parse("1.85"), .custom(1.85, 1))
+    }
 }

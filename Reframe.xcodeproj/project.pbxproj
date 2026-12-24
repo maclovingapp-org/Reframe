@@ -113,6 +113,7 @@
 		E79DDC15F8397244B5641650 /* BatchSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AB7A7B6B5B882915BDB430B /* BatchSection.swift */; };
 		EA7533375FCA5A8B8A1028F0 /* HeaderDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAC55338B879F234B9789957 /* HeaderDisplay.swift */; };
 		F013E1C02DCB0542845D4517 /* AppCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB5E97C64A4831A7500C674C /* AppCommands.swift */; };
+		F83CD1EB54D85697C3B4C030 /* RobustnessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFEA2DDF4630CC7053620FE3 /* RobustnessTests.swift */; };
 		FC0C1DFBD3200DAE0F8BEB08 /* TimelinePane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6179F9EE6C7E5F58C0A17ED6 /* TimelinePane.swift */; };
 /* End PBXBuildFile section */
 
@@ -236,6 +237,7 @@
 		B6B81739055F029E852DBCB5 /* ReframeCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = ReframeCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		BC29FF2B66E7E0C65E6DE602 /* Reframe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Reframe.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BCF8349B089430A84F273D9A /* VideoToolboxDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoToolboxDecoder.swift; sourceTree = "<group>"; };
+		BFEA2DDF4630CC7053620FE3 /* RobustnessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RobustnessTests.swift; sourceTree = "<group>"; };
 		C07C85BE89A11C321C00B9D9 /* FilmstripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmstripView.swift; sourceTree = "<group>"; };
 		CAC55338B879F234B9789957 /* HeaderDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeaderDisplay.swift; sourceTree = "<group>"; };
 		CB5E97C64A4831A7500C674C /* AppCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCommands.swift; sourceTree = "<group>"; };
@@ -583,6 +585,7 @@
 				FFE9F23E97AB7802E13F1093 /* MediaCompatibilityTests.swift */,
 				DBBEE46F761F81091C175727 /* PerformanceTests.swift */,
 				1B54BDB805C9FEB36A893E23 /* PlaybackTests.swift */,
+				BFEA2DDF4630CC7053620FE3 /* RobustnessTests.swift */,
 				1FB3D1F40AA49D56AAC795FF /* TestSupport.swift */,
 				442E0446405983C328001738 /* TimelineScaleTests.swift */,
 				6B357148A25D702B3145BAC6 /* VideoToolboxTests.swift */,
@@ -800,6 +803,7 @@
 				10F05FBB1BD658DDC073FEB0 /* MediaCompatibilityTests.swift in Sources */,
 				38200EB33E995E6BBAF4EC33 /* PerformanceTests.swift in Sources */,
 				BBF837D6A0BFB78770B1F05D /* PlaybackTests.swift in Sources */,
+				F83CD1EB54D85697C3B4C030 /* RobustnessTests.swift in Sources */,
 				55CEA082169E501D863C871E /* TestSupport.swift in Sources */,
 				C579C50D712C48141A955469 /* TimelineScaleTests.swift in Sources */,
 				D526ADBA1B7DD3D341CAF707 /* VideoToolboxTests.swift in Sources */,

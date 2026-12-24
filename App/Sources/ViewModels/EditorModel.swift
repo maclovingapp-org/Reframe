@@ -106,6 +106,9 @@ final class EditorModel {
     /// Sets one numeric field, honouring the aspect ratio when locked.
     func setField(x: Int? = nil, y: Int? = nil, width: Int? = nil, height: Int? = nil) {
         guard let item, let geometry else { return }
+        // Any number can be typed; the frame limits it below, but the maths in between must not overflow.
+        let limit = { (v: Int) in min(max(v, -1_000_000), 1_000_000) }
+        let (x, y, width, height) = (x.map(limit), y.map(limit), width.map(limit), height.map(limit))
         var r = item.crop
         if let x { r.x = x }
         if let y { r.y = y }

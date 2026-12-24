@@ -60,7 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         source.resume()
         signalSource = source
         // Warm capability detection off the main thread.
-        Task.detached(priority: .utility) { _ = HardwareCapabilities.current }
+        Task.detached(priority: .utility) {
+            _ = HardwareCapabilities.current
+            ExportCoordinator.removeAbandonedFiles()
+        }
         #if DEBUG
         DebugSnapshots.runIfRequested()
         #endif

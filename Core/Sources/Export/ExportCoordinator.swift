@@ -10,6 +10,9 @@ public final class ExportCoordinator: @unchecked Sendable {
 
     public init() {}
 
+    /// Deletes temporary files of exports that never finished, from earlier runs.
+    public static func removeAbandonedFiles() { ExportJob.removeAbandonedFiles() }
+
     /// Requests cancellation; the export stops at the next frame and removes partial output.
     public func cancel() { cancelled.withLock { $0 = true } }
 
@@ -79,6 +82,7 @@ final class ExportJob: @unchecked Sendable {
     private var outputPool: PixelBufferPool?
     private var exporters: [TrackExporter] = []
     private var operation: CropOperation!
+    private var packetHub: FFmpegPacketHub?
     /// One colour description for frame tags, encoder and container. Matching tags stop
     /// encoders from colour-converting (which shifts gamma) and keep output faithful.
     private var exportColor = ColorDescription.unspecified
@@ -126,7 +130,7 @@ final class ExportJob: @unchecked Sendable {
         report(fraction: 0, phase: "Preparing")
         do {
             let result = try process(stream: stream, output: temp)
-            try place(temp, at: request.destination)
+            try Self.place(temp, at: request.destination)
             return result
         } catch {
             nativeMuxer?.cancel()
@@ -189,7 +193,7 @@ final class ExportJob: @unchecked Sendable {
             auxHub = FFmpegPacketHub(demuxer: demuxer, streams: ffmpegAudioStreams.union(plan.subtitleStreams))
         }
         let streamHub = videoHub ?? auxHub
-        _ = nativeReader
+        packetHub = streamHub
 
         // Encoding.
         let settings = VideoEncoderSettings(
@@ -242,7 +246,7 @@ final class ExportJob: @unchecked Sendable {
                         mode = .aac(channels: Self.outputChannels(info), sampleRate: Double(info.sampleRate), sourceHint: nil)
                     }
                     let index = try muxer.addAudioTrack(mode, language: info.language)
-                    exporters.append(NativeAudioTrackExporter(output: output, muxer: muxer, track: index, offset: offset))
+                    exporters.append(NativeAudioTrackExporter(output: output, reader: nativeReader, muxer: muxer, track: index, offset: offset))
                 } else if let hub = streamHub, let par = hub.demuxer.codecParameters(audio.sourceIndex) {
                     if audio.action == .copy, let format = FFmpegAACPassthroughExporter.passthroughFormat(for: par),
                        let index = try? muxer.addAudioTrack(.passthrough(format), language: info.language) {
@@ -264,7 +268,8 @@ final class ExportJob: @unchecked Sendable {
             } else if let muxer = ffmpegMuxer, let hub = streamHub, let source = hub.demuxer.stream(audio.sourceIndex) {
                 if audio.action == .copy {
                     let out = try muxer.addCopiedStream(from: source)
-                    exporters.append(FFmpegStreamCopyExporter(hub: hub, streamIndex: audio.sourceIndex, muxer: muxer, outputStream: out, offset: offset))
+                    exporters.append(FFmpegStreamCopyExporter(hub: hub, streamIndex: audio.sourceIndex, muxer: muxer, outputStream: out, offset: offset,
+                                                              containerKeepsTimes: config.container == .mkv))
                 } else {
                     exporters.append(try FFmpegAudioTranscodeExporter(hub: hub, streamIndex: audio.sourceIndex, muxer: muxer,
                                                                       language: info.language, offset: offset))
@@ -329,7 +334,11 @@ final class ExportJob: @unchecked Sendable {
             // Write any audio/subtitle unit that is due before the next video frame.
             var earliest: (TrackExporter, CMTime)?
             for exporter in exporters {
-                if let t = try exporter.peekTime(), earliest == nil || t < earliest!.1 { earliest = (exporter, t) }
+                guard let t = try exporter.peekTime() else {
+                    try exporter.finish()
+                    continue
+                }
+                if earliest == nil || t < earliest!.1 { earliest = (exporter, t) }
             }
             if let (exporter, time) = earliest, time <= videoTime || videoDone {
                 try exporter.writeNext()
@@ -349,6 +358,7 @@ final class ExportJob: @unchecked Sendable {
                 try writeEncodedVideo()
                 try nativeMuxer?.finishVideo()
                 videoDone = true
+                packetHub?.readAheadLimit = nil // nothing left to interleave with
                 continue
             }
 
@@ -409,7 +419,12 @@ final class ExportJob: @unchecked Sendable {
             try scaler.scale(buffer, into: scaled)
             buffer = scaled
         }
-        for time in item.times {
+        // One held frame can stand for hours after a timestamp jump: stay cancellable and pass the output on.
+        for (index, time) in item.times.enumerated() {
+            if index % 32 == 31 {
+                if isCancelled { throw MediaEngineError.cancelled }
+                try writeEncodedVideo()
+            }
             try encoder.encode(buffer, pts: time, duration: item.duration)
             framesEncoded += 1
         }
@@ -464,8 +479,9 @@ final class ExportJob: @unchecked Sendable {
                                        elapsed: elapsed, estimatedRemaining: remaining, phase: phase))
     }
 
-    /// Moves the finished file into place, replacing an existing file the user chose to overwrite.
-    private func place(_ temp: URL, at destination: URL) throws {
+    /// Moves the finished file into place, replacing an existing file the user chose to overwrite. Whatever goes wrong,
+    /// the file that was there before stays or comes back.
+    static func place(_ temp: URL, at destination: URL) throws {
         let fm = FileManager.default
         do {
             if fm.fileExists(atPath: destination.path) {
@@ -473,15 +489,38 @@ final class ExportJob: @unchecked Sendable {
             } else {
                 try fm.moveItem(at: temp, to: destination)
             }
+            return
         } catch {
-            // Cross-volume replace can fail; fall back to copy semantics.
+            // Replacing across disks can fail: copy next to the destination first, then swap.
+        }
+        let folder = destination.deletingLastPathComponent()
+        let staged = folder.appendingPathComponent(".\(UUID().uuidString).reframe-partial")
+        let backup = folder.appendingPathComponent(".\(UUID().uuidString).reframe-previous")
+        do {
+            try fm.copyItem(at: temp, to: staged)
+            let replacing = fm.fileExists(atPath: destination.path)
+            if replacing { try fm.moveItem(at: destination, to: backup) }
             do {
-                if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-                try fm.copyItem(at: temp, to: destination)
-                try? fm.removeItem(at: temp)
+                try fm.moveItem(at: staged, to: destination)
             } catch {
-                throw MediaEngineError.destinationUnavailable(error.localizedDescription)
+                if replacing { try? fm.moveItem(at: backup, to: destination) }
+                throw error
             }
+            try? fm.removeItem(at: backup)
+            try? fm.removeItem(at: temp)
+        } catch {
+            try? fm.removeItem(at: staged)
+            throw MediaEngineError.destinationUnavailable(error.localizedDescription)
+        }
+    }
+
+    /// Finished-file leftovers of exports that were cut short by a crash or a power cut (they can be many gigabytes).
+    static func removeAbandonedFiles(in folder: URL = FileManager.default.temporaryDirectory, olderThan age: TimeInterval = 86_400) {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        for file in files where file.lastPathComponent.wholeMatch(of: /Reframe-[0-9A-F-]{36}\.(mp4|mov|mkv).*/) != nil {
+            let changed = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .now
+            if Date().timeIntervalSince(changed) > age { try? fm.removeItem(at: file) }
         }
     }
 }

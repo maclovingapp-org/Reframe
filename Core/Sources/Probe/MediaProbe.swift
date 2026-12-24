@@ -233,12 +233,12 @@ public enum MediaProbe {
                 reads += 1
                 guard packet.streamIndex == streamIndex else { continue }
                 let ts = packet.orderingTimestamp
-                if ts != AV_NOPTS { lastEnd = max(lastEnd, ts + max(packet.duration, 0)) }
+                if ts != AV_NOPTS, ts < Int64.max / 4 { lastEnd = max(lastEnd, ts + min(max(packet.duration, 0), Int64.max / 4)) }
             }
             if lastEnd > 0 { break }
         }
         guard lastEnd > 0 else { return 0 }
-        return Double(lastEnd - (start == AV_NOPTS ? 0 : start)) * tb.double
+        return max(0, Double(lastEnd) - (start == AV_NOPTS ? 0 : Double(start))) * tb.double
     }
 
     // MARK: - AVFoundation

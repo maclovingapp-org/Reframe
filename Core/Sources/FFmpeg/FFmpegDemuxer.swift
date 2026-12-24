@@ -11,6 +11,19 @@ final class FFmpegDemuxer {
     private let interruptFlag: UnsafeMutablePointer<Int32>
     let url: URL
 
+    /// Every demuxer except the ones that open other files named inside the file (playlists, manifests, image
+    /// patterns). FFmpeg goes by content, so a "movie.mkv" could be a playlist that pulls in someone's other videos.
+    static let selfContainedFormats: String = {
+        let blocked: Set<String> = ["concat", "concatf", "hls", "dash", "imf", "image2", "webm_dash_manifest", "sdp", "rtsp"]
+        var names: [String] = []
+        var state: UnsafeMutableRawPointer?
+        while let format = av_demuxer_iterate(&state) {
+            guard let name = ffString(format.pointee.name) else { continue }
+            if name.split(separator: ",").allSatisfy({ !blocked.contains(String($0)) }) { names.append(name) }
+        }
+        return names.joined(separator: ",")
+    }()
+
     init(url: URL, analyzeStreams: Bool = true) throws {
         _ = FFmpegRuntime.configure
         self.url = url
@@ -22,6 +35,8 @@ final class FFmpegDemuxer {
         // Generous probing so files with late-starting streams or odd timestamps are detected.
         av_dict_set(&options, "probesize", "50000000", 0)
         av_dict_set(&options, "analyzeduration", "20000000", 0)
+        av_dict_set(&options, "protocol_whitelist", "file", 0)
+        av_dict_set(&options, "format_whitelist", Self.selfContainedFormats, 0)
         let status = url.withUnsafeFileSystemRepresentation { path in
             avformat_open_input(&ctx, path, nil, &options)
         }

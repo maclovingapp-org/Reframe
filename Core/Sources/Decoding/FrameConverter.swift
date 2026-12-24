@@ -178,7 +178,8 @@ final class FrameConverter {
         }
         if depth <= 8 { return value }
         let shift = depth - 8
-        return min(255, (value + (1 << (shift - 1))) >> shift)
+        // In 32 bits: a white 16-bit sample plus the rounding step doesn't fit in 16.
+        return UInt16(min(255, (UInt32(value) + (1 << (shift - 1))) >> shift))
     }
 
     private func copyPlane(src: UnsafeMutablePointer<UInt8>, srcStride: Int, dst: UnsafeMutableRawPointer, dstStride: Int,
